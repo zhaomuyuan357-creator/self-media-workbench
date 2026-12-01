@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,6 +118,77 @@ class RepositoryTests(unittest.TestCase):
         self.assertFalse(duplicate)
         self.assertEqual(existing["media_type"], first["media_type"])
         self.assertEqual(existing["model"], first["model"])
+
+    def test_legacy_toapis_generation_migrates_to_mcp_transport(self):
+        legacy_dir = Path(self.temp.name) / "legacy"
+        legacy_dir.mkdir()
+        with sqlite3.connect(str(legacy_dir / "workbench.sqlite3")) as db:
+            db.executescript("""
+                CREATE TABLE toapis_generations (
+                    client_request_id TEXT PRIMARY KEY,
+                    media_type TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    task_id TEXT NOT NULL DEFAULT '',
+                    poll_after_seconds INTEGER NOT NULL DEFAULT 5,
+                    asset_id TEXT NOT NULL DEFAULT '',
+                    error_text TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+            """)
+            db.execute(
+                "INSERT INTO toapis_generations(client_request_id,media_type,model,state,task_id,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("legacy-task", "image", "legacy-model", "running", "original-task-id", "old", "old"),
+            )
+        legacy = Repository(legacy_dir)
+        migrated = legacy.get_toapis_generation("legacy-task")
+        self.assertEqual(migrated["transport"], "mcp")
+        self.assertEqual(migrated["task_id"], "original-task-id")
+        self.assertEqual(migrated["state"], "running")
+        self.assertEqual(Repository(legacy_dir).get_toapis_generation("legacy-task")["transport"], "mcp")
+
+    def test_rest_generation_keeps_transport_across_status_updates_and_duplicate_creation(self):
+        created, first = self.repo.create_toapis_generation(
+            "rest-task", "image", "gpt-image-2", transport="rest",
+        )
+        self.assertTrue(created)
+        self.assertEqual(first["transport"], "rest")
+        updated = self.repo.save_toapis_generation(
+            "rest-task", "image", "gpt-image-2", "running", "rest-task-id", 4,
+        )
+        self.assertEqual(updated["transport"], "rest")
+        self.assertEqual(updated["task_id"], "rest-task-id")
+        duplicate, existing = self.repo.create_toapis_generation(
+            "rest-task", "video", "different-model", transport="mcp",
+        )
+        self.assertFalse(duplicate)
+        self.assertEqual(existing["transport"], "rest")
+        self.assertEqual(existing["model"], "gpt-image-2")
+        self.assertEqual(existing["state"], "running")
+        saved = self.repo.save_toapis_generation(
+            "rest-task", "image", "gpt-image-2", "failed", transport="mcp",
+        )
+        self.assertEqual(saved["transport"], "rest")
+        self.assertEqual(self.repo.list_toapis_generations()[0]["transport"], "rest")
+
+    def test_save_new_generation_can_select_transport_and_defaults_to_mcp(self):
+        saved = self.repo.save_toapis_generation(
+            "new-rest-task", "image", "gpt-image-2", "running", transport="rest",
+        )
+        self.assertEqual(saved["transport"], "rest")
+        saved = self.repo.save_toapis_generation("new-mcp-task", "video", "video-model", "running")
+        self.assertEqual(saved["transport"], "mcp")
+
+    def test_invalid_toapis_generation_transports_are_rejected(self):
+        for transport in ("", "REST", "http", None, []):
+            with self.subTest(transport=transport):
+                with self.assertRaisesRegex(ValueError, "mcp 或 rest"):
+                    self.repo.create_toapis_generation("invalid-task", "image", "image-model", transport=transport)
+                with self.assertRaisesRegex(ValueError, "mcp 或 rest"):
+                    self.repo.save_toapis_generation("invalid-task", "image", "image-model", "running", transport=transport)
+        self.assertIsNone(self.repo.get_toapis_generation("invalid-task"))
 
     def test_monitor_snapshot_does_not_store_auth_fields(self):
         self.configure_account()

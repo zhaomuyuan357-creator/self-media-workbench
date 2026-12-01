@@ -11,6 +11,7 @@ const bindings = [
   ["click", "#testGeneratorButton", "testGenerator"], ["click", "#saveToapisSettingsButton", "saveToapisSettings"],
   ["click", "#checkToapisButton", "checkToapis"], ["change", "#toapisImageModel", "toapisImageModelChanged"],
   ["click", "#loadToapisImageModelsButton", "loadToapisImageModels"], ["click", "#saveToapisImageModelButton", "saveToapisImageModel"],
+  ["click", "#validateToapisImageModelButton", "validateToapisImageModel"],
 ];
 
 export function mount(container, { controller }) {

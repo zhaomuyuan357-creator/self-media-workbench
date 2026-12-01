@@ -279,7 +279,7 @@ class ToAPIsMCPClient:
             return value.replace(self.api_key, "[已隐藏]")
         return value
 
-    def list_models(self, media_type):
+    def list_models(self, media_type, model=None):
         if media_type not in {"image", "video"}:
             raise ValueError("读取模型时必须选择图片或视频类型")
         tool = self.tools().get("list_models")
@@ -318,6 +318,8 @@ class ToAPIsMCPClient:
                     description, re.IGNORECASE,
                 )
                 arguments["type"] = literal.group(1) if literal else media_type
+        if model is not None and "model" in properties:
+            arguments["model"] = str(model).strip()
         return self._call("list_models", arguments)
 
     def list_models_type_options(self):
@@ -480,7 +482,8 @@ def documented_parameter_names(docs):
                 end = stripped.find(marker, len(marker))
                 if end > len(marker):
                     candidate = stripped[len(marker):end]
-                    if candidate.replace("_", "").isalnum():
+                    candidate = re.sub(r"\s+\([^)]*\)$", "", candidate)
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", candidate):
                         names.add(candidate)
     if "prompt" in text.lower():
         names.add("prompt")
@@ -495,6 +498,29 @@ def validate_params_against_docs(params, docs):
     if unknown:
         raise ValueError("参数说明中没有找到这些字段：{}".format("、".join(unknown[:8])))
     return params
+
+
+def _parameter_doc_section(text, name):
+    """Read values from this parameter's block or row, not other fields."""
+    heading = re.search(
+        r"(?mi)^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*|`)" + re.escape(name)
+        + r"(?:[ \t]+\([^\n)]*\))?(?:\*\*|`)(?:[ \t]+\([^\n)]*\))?[ \t]*$",
+        text,
+    )
+    if heading:
+        rest = text[heading.end():]
+        following = re.search(
+            r"(?m)^[ \t]*(?:(?:#{1,6}[ \t]+)?(?:\*\*|`)[A-Za-z_][A-Za-z0-9_-]*"
+            r"(?:[ \t]+\([^\n)]*\))?(?:\*\*|`)(?:[ \t]+\([^\n)]*\))?[ \t]*$|#{1,2}[ \t]+)",
+            rest,
+        )
+        return rest[:following.start()] if following else rest
+    for line in text.splitlines():
+        if line.lstrip().startswith("|"):
+            cells = line.strip().strip("|").split("|")
+            if cells and cells[0].strip().strip("`* ").lower() == name.lower():
+                return line
+    return ""
 
 
 def note_image_params(prompt, aspect_ratio, docs):
@@ -517,8 +543,11 @@ def note_image_params(prompt, aspect_ratio, docs):
     if aspect_name and re.search(r"(?<![0-9]){}(?![0-9])".format(re.escape(aspect_ratio)), text):
         params[aspect_name] = aspect_ratio
     elif size_name:
+        size_section = _parameter_doc_section(text, size_name)
         size_value = ratio_values.get(aspect_ratio, ratio_values["2:3"])
-        if size_value.lower() in text.lower():
+        if re.search(r"(?<![0-9]){}(?![0-9])".format(re.escape(aspect_ratio)), size_section):
+            params[size_name] = aspect_ratio
+        elif size_value.lower() in size_section.lower():
             params[size_name] = size_value
     return params
 

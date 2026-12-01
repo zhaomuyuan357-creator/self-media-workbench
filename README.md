@@ -48,7 +48,9 @@ XHS_LLM_API_KEY=your-text-api-key
 
 也可以在“服务设置”中填写文案模型配置。最多添加 8 套 OpenAI 兼容方案，每套可分别设置服务商、接口地址、Chat Completions 或 Responses 协议、模型 ID 和 API Key。DeepSeek、通义千问、OpenAI 与 AixHan 提供地址预设；自定义兼容服务填写自己的地址和协议。把低成本方案放在前面即可设为首选，后续方案按列表顺序作为备用。开启自动切换后，首选方案遇到 HTTP 429 限流时，工作台会尝试后续已配置 Key 的方案；其他服务错误、连接中断、超时或响应格式异常不会重发，以免结果不确定时重复计费。单独测试方案时只调用当前选中的方案。API Key 分别保存在工作台进程内存，不会写入 SQLite；重启后需要重新输入。
 
-ToAPIs 图片和视频通过官方 Streamable HTTP MCP 工具接入，工作台使用 ToAPIs 专用 API Key；国际站和中国站可分别选择。笔记配图从当前 Key 的图片模型列表中选择默认模型，生成时按模型说明提交提示词和支持的比例参数，并跟踪异步状态；视频也可读取模型和参数说明后生成。生成结果经 HTTPS 下载并保存为本机素材；下载失败时可以重新下载，不会重新提交生成任务。ToAPIs Key 只保存在工作台进程内存，重启后需要重新输入；服务区域和默认图片模型保存在本机设置中。模型费用和可用范围以 ToAPIs 返回为准。
+ToAPIs 笔记配图通过官方图片 API 生成，模型说明、额度查询和视频生成通过官方 MCP 接入，共用一套 ToAPIs API Key；国际站和中国站可分别选择。生成时按模型说明提交提示词和支持的比例参数，并跟踪异步任务。图片任务按服务返回的任务编号查询；提交超时且没有收到任务编号时，保留待核对状态并提示到 ToAPIs 控制台检查。生成结果经 HTTPS 下载并保存为本机素材；下载失败时可以重新下载，不会重新提交生成任务。ToAPIs Key 只保存在工作台进程内存，重启后需要重新输入；服务区域和默认图片模型保存在本机设置中。模型费用和可用范围以 ToAPIs 返回为准。
+
+模型列表为空时，可以在“笔记配图模型”中手动填写官方模型 ID，校验参数说明后保存；实际能否生成以 ToAPIs 的返回为准。
 
 ## 发布到小红书
 
@@ -86,6 +88,7 @@ workbench/store.py      SQLite 数据、图片素材、内容任务和监测快�
 workbench/trends.py     AIHOT 与 Agent-Reach 只读热点适配器
 workbench/generators.py OpenAI 兼容 Chat Completions / Responses 文案生成器
 workbench/toapis.py     ToAPIs MCP 接入和生成媒体下载
+workbench/toapis_rest.py ToAPIs 官方图片 API 提交与任务查询
 workbench/publishers.py 模拟发布器与本机小红书 MCP 适配器
 web/app.js              原生 ES Module 应用入口
 web/core/               API、共享状态、轮询与 DOM 工具

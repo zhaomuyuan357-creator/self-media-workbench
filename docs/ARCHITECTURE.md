@@ -80,11 +80,11 @@ flowchart LR
 
 ### 笔记配图和素材
 
-笔记配图通过 ToAPIs MCP 的图片模型生成，不配置第二套图片 API Key。服务设置从当前 ToAPIs Key 读取可用图片模型，保存默认模型 ID；内容制作页按模型文档构建提示词和受支持的比例参数，提交异步任务后复用 ToAPIs 任务记录、状态轮询和安全下载流程。用户完成后可将图片自动加入笔记，最多选择 9 张。旧版 `image_base_url` 和 `image_model` 设置保留在本地数据库，但新流程不会读取它们。
+笔记配图通过 ToAPIs 官方图片 API 生成，与 MCP 的模型说明和额度查询共用一套 API Key。服务设置保存默认模型 ID；模型列表为空时，可手动指定官方模型并校验参数说明。内容制作页按模型文档构建提示词和受支持的比例参数，提交异步任务后复用 ToAPIs 任务记录、状态轮询和安全下载流程。用户完成后可将图片自动加入笔记，最多选择 9 张。旧版 `image_base_url` 和 `image_model` 设置保留在本地数据库，但新流程不会读取它们。
 
 ### ToAPIs 媒体生成
 
-`workbench/toapis.py` 使用官方 Streamable HTTP MCP 工具读取模型、余额和参数说明，并提交图片/视频生成任务。工作台为每次生成创建唯一 `client_request_id`，保存任务编号、状态、模型和素材 ID；轮询与请求超时恢复使用同一编号，避免因浏览器断线重复提交。MCP session 在一次操作结束后尝试关闭。
+`workbench/toapis.py` 使用官方 Streamable HTTP MCP 工具读取模型、余额和参数说明，并保留视频及历史 MCP 任务查询。`workbench/toapis_rest.py` 向当前站点的官方 `POST /v1/images/generations` 提交图片，并按任务 ID 查询。新图片任务保存 `transport=rest`，旧任务迁移为 `mcp`，轮询和重试下载按该字段选择适配器。工作台的唯一 `client_request_id` 防止本机重复提交；图片 API 未承诺服务端幂等，因此提交超时且未收到任务编号时保持 `unknown`，提示用户到控制台核对，禁止自动重发。两种请求均禁止鉴权重定向；MCP session 在操作结束后尝试关闭。
 
 生成完成后，适配器只下载返回的 HTTPS 媒体链接。下载前检查 DNS 所有地址均为公网地址，并将实际 TLS 连接固定到已校验的 IP；仅允许标准 HTTPS 端口，重定向目标也会重新验证。下载限制图片 25 MB、视频 1 GB，并按 MIME 与文件签名验证格式。结果 URL 不保存到 SQLite。下载失败保留任务 ID，用户可重新查询并只重试下载，不会重提生成任务。图片结果进入现有图片列表，视频可在页面预览和下载；该功能不提供视频剪辑或独立发布流程。上传解析由 `workbench/multipart.py` 按 64 KB 分块读取并写入磁盘暂存文件；上传图片上限 32 MB、视频上限 300 MB，图片会核验文件签名。
 
@@ -176,6 +176,7 @@ workbench/services.py               发布队列与核验服务门面
 workbench/runtime.py                线程安全内存配置与敏感值清洗
 workbench/multipart.py               有界分块上传解析
 workbench/store.py                  SQLite WAL 与本地素材持久化
+workbench/toapis_rest.py            官方图片 API 提交与任务查询
 web/app.js                          原生 ES Module 入口
 web/core/{api,state,dom,poller}.js   前端基础设施
 web/views/*.js                      页面 mount/unmount 生命周期

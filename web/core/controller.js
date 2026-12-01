@@ -395,6 +395,39 @@ async function saveToapisImageModel() {
   } catch (error) { toast(error.message, true); }
 }
 
+async function validateToapisImageModel() {
+  const imageModel = $("#toapisManualImageModel").value.trim();
+  if (!imageModel) { toast("先填写官方提供的图片模型 ID", true); return; }
+  const button = $("#validateToapisImageModelButton");
+  button.disabled = true; button.textContent = "正在校验…";
+  try {
+    if ($("#toapisApiKey").value.trim() || $("#toapisRegion").value !== state.toapis?.region || $("#clearToapisKey").checked) {
+      await saveToapisSettings(false);
+    }
+    if (!state.toapis?.configured) throw new Error("请先填写并保存此站点的 ToAPIs Key");
+    $("#imageGeneratorState").textContent = "正在读取模型文档，校验提示词参数…";
+    $("#imageGeneratorState").className = "settings-result pending";
+    const docs = await api("/api/toapis/models/docs", jsonPost({ model: imageModel }));
+    const names = Array.isArray(docs.parameter_names) ? docs.parameter_names : [];
+    if (!names.some((name) => String(name).toLowerCase() === "prompt")) {
+      throw new Error("模型文档未提供 prompt 参数，暂不能用于笔记配图；请核对模型 ID");
+    }
+    const settings = await api("/api/toapis/settings", jsonPost({
+      region: state.toapis.region,
+      image_model: imageModel,
+    }));
+    setToapisSettings(settings);
+    $("#toapisManualImageModel").value = imageModel;
+    $("#imageGeneratorState").textContent = `${imageModel}：模型文档已验证，实际可用性以生成结果为准。`;
+    $("#imageGeneratorState").className = "settings-result success";
+    toast("模型文档已验证，实际可用性以生成结果为准");
+  } catch (error) {
+    $("#imageGeneratorState").textContent = error.message;
+    $("#imageGeneratorState").className = "settings-result error";
+    toast(error.message, true);
+  } finally { button.disabled = false; button.textContent = "校验并保存模型"; }
+}
+
 async function checkToapis() {
   const button = $("#checkToapisButton");
   button.disabled = true; button.textContent = "正在检查…";
@@ -1230,6 +1263,7 @@ export const viewController = {
   },
   loadToapisImageModels,
   saveToapisImageModel,
+  validateToapisImageModel,
   openPublishDialog: () => { makePublishDescription(); $("#publishDialog").showModal(); },
   refreshJobs,
 };
@@ -1277,6 +1311,7 @@ export function bindPage(container, page) {
       ["click", "#testGeneratorButton", viewController.testGenerator], ["click", "#saveToapisSettingsButton", viewController.saveToapisSettings],
       ["click", "#checkToapisButton", viewController.checkToapis], ["change", "#toapisImageModel", viewController.toapisImageModelChanged],
       ["click", "#loadToapisImageModelsButton", viewController.loadToapisImageModels], ["click", "#saveToapisImageModelButton", viewController.saveToapisImageModel],
+      ["click", "#validateToapisImageModelButton", viewController.validateToapisImageModel],
     ];
     for (const [event, selector, handler] of bindings) on(container.querySelector(selector), event, handler);
   }

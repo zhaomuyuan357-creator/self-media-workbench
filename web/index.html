@@ -227,7 +227,7 @@
               <div id="generatorState" class="settings-result">添加模型方案后，可分别测试并在内容制作中使用。</div>
             </section>
             <section class="surface settings-card">
-              <div class="surface-heading"><div><h2>ToAPIs 图片与视频服务</h2><p>通过 ToAPIs MCP 查模型、读参数并提交异步生成；API Key 只保存在工作台内存。</p></div><span id="settingsToapisBadge" class="status-pill muted">未连接</span></div>
+              <div class="surface-heading"><div><h2>ToAPIs 图片与视频服务</h2><p>查看模型、读取参数并生成图片和视频；API Key 只保存在工作台内存。</p></div><span id="settingsToapisBadge" class="status-pill muted">未连接</span></div>
               <label class="field"><span>账号站点</span><select id="toapisRegion"><option value="com">国际站 · toapis.com</option><option value="cn">中国站 · toapis.cn</option></select></label>
               <label class="field"><span>ToAPIs API Key</span><input id="toapisApiKey" type="password" autocomplete="new-password" placeholder="在 ToAPIs 控制台创建专用 Key"><small>建议为工作台单独创建有额度上限的 Key；切换站点会清除旧 Key，重启工作台后需重新输入。</small></label>
               <label class="checkbox-field"><input id="clearToapisKey" type="checkbox"><span>清除本次运行中已保存的 ToAPIs Key</span></label>
@@ -238,6 +238,8 @@
               <div class="surface-heading"><div><h2>笔记配图模型</h2><p>使用当前 ToAPIs Key 可用的图片模型，无需单独配置图片接口或 API Key。</p></div><span id="settingsImageBadge" class="status-pill muted">未配置</span></div>
               <label class="field"><span>默认图片模型</span><select id="toapisImageModel"><option value="">读取可用图片模型</option></select></label>
               <div class="settings-actions"><button id="loadToapisImageModelsButton" class="button button-subtle" type="button">读取图片模型</button><button id="saveToapisImageModelButton" class="button button-primary" type="button" disabled>保存图片模型</button></div>
+              <label class="field"><span>手动指定模型 <em>选填</em></span><input id="toapisManualImageModel" maxlength="160" placeholder="例如：gpt-image-2"><small>模型列表没有列出时，可填写官方提供的图片模型 ID。文档校验不代表已获生成权限。</small></label>
+              <div class="settings-actions"><button id="validateToapisImageModelButton" class="button button-subtle" type="button">校验并保存模型</button></div>
               <div id="imageGeneratorState" class="settings-result">先保存 ToAPIs Key，再读取模型列表并选择 image2 或其他可用图片模型。</div>
             </section>
           </div>

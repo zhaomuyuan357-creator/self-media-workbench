@@ -20,6 +20,7 @@ from workbench.toapis import (
     note_image_params, tool_text, validate_params_against_docs,
 )
 from workbench.multipart import PayloadTooLargeError, parse_multipart_stream
+from workbench.toapis_rest import ToAPIsRESTClient
 from workbench.runtime import (
     RuntimeConfigManager, generator_public_settings as runtime_generator_public_settings,
     load_generator_profiles, save_generator_profiles as save_runtime_generator_profiles,
@@ -137,34 +138,83 @@ def _finish_toapis_generation(client_request_id, result):
         )
 
 
-def start_toapis_generation(media_type, model, params, client_request_id, params_factory=None):
-    created, existing = DATA.create_toapis_generation(client_request_id, media_type, model)
+def _empty_toapis_model_catalog(value):
+    """Distinguish an explicit empty catalog from an unrecognized response."""
+    if isinstance(value, str):
+        try:
+            return _empty_toapis_model_catalog(json.loads(value))
+        except ValueError:
+            return False
+    if isinstance(value, list):
+        return not value
+    if isinstance(value, dict):
+        if value.get("error") or value.get("has_more") is True:
+            return False
+        for key in ("models", "data", "items", "results", "text", "markdown"):
+            if key in value:
+                return _empty_toapis_model_catalog(value[key])
+    return False
+
+
+def read_toapis_generation(record):
+    if record.get("transport", "mcp") == "rest":
+        if not record.get("task_id"):
+            raise ValueError("没有收到 ToAPIs 任务编号，请到 ToAPIs 控制台核对；不要重新提交生成")
+        runtime = RUNTIME.get_toapis()
+        with ToAPIsRESTClient(runtime["region"], runtime["api_key"]) as client:
+            return client.get_generation(record["task_id"])
+    with toapis_client() as client:
+        return client.get_generation(record["client_request_id"])
+
+
+def _check_toapis_model(client, media_type, model):
+    listed = client.list_models(media_type)
+    available = model_options(listed)
+    found = any(item["id"] == model for item in available)
+    if found:
+        return
+    exact = None
+    exact_requested = False
+    exact_options = []
+    if "model" in client.list_models_schema().get("properties", []):
+        exact = client.list_models(media_type, model=model)
+        exact_requested = True
+        exact_options = model_options(exact)
+        found = any(item["id"] == model for item in exact_options)
+    empty_catalog = (_empty_toapis_model_catalog(listed)
+                     and (not exact_requested or _empty_toapis_model_catalog(exact)))
+    if not found and (available or exact_options or not empty_catalog):
+        raise ValueError("当前 ToAPIs Key 的模型列表中没有该模型；请刷新模型列表确认模型 ID")
+
+
+def start_toapis_generation(media_type, model, params, client_request_id, params_factory=None, transport="mcp"):
+    if transport not in {"mcp", "rest"} or (transport == "rest" and media_type != "image"):
+        raise ValueError("不支持的 ToAPIs 生成通道")
+    created, existing = DATA.create_toapis_generation(client_request_id, media_type, model, transport=transport)
     if not created:
         return existing
     client = None
     try:
+        runtime = RUNTIME.get_toapis() if transport == "rest" else None
         client = toapis_client()
-        listed = client.list_models(media_type)
-        available = model_options(listed)
-        model_listing = tool_text(listed)
-        if ((available and not any(item["id"] == model for item in available))
-                or (not available and model not in model_listing)):
-            DATA.save_toapis_generation(
-                client_request_id, media_type, model, "failed",
-                error_text="所选模型未在当前 ToAPIs Key 的模型列表中；请先刷新列表并确认模型 ID。",
-            )
-            raise ValueError("当前 ToAPIs Key 的模型列表中没有该模型；请刷新模型列表确认模型 ID")
+        if transport == "mcp":
+            _check_toapis_model(client, media_type, model)
         docs = client.get_model_docs(model)
         if params_factory:
             params = params_factory(docs)
         validate_params_against_docs(params, docs)
         try:
-            generated = client.generate(media_type, model, params, client_request_id)
+            if transport == "rest":
+                with ToAPIsRESTClient(runtime["region"], runtime["api_key"]) as image_client:
+                    generated = image_client.generate_image(model, params)
+            else:
+                generated = client.generate(media_type, model, params, client_request_id)
         except ToAPIsError as exc:
             if exc.uncertain:
                 return DATA.save_toapis_generation(
                     client_request_id, media_type, model, "unknown",
-                    error_text="请求结果暂时无法确认。请查询这个任务状态，不要重新提交。",
+                    error_text=("请求结果暂时无法确认，请到 ToAPIs 控制台核对；不要重新提交。"
+                                if transport == "rest" else "请求结果暂时无法确认。请查询这个任务状态，不要重新提交。"),
                 )
             DATA.save_toapis_generation(client_request_id, media_type, model, "failed", error_text=str(exc))
             raise
@@ -390,8 +440,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return
             if record["state"] in {"starting", "running", "unknown"}:
                 try:
-                    with toapis_client() as client:
-                        result = client.get_generation(client_request_id)
+                    if record.get("transport") == "rest" and not record.get("task_id"):
+                        self._json(200, _copy_toapis_generation_for_response(record))
+                        return
+                    result = read_toapis_generation(record)
                     record = _finish_toapis_generation(client_request_id, result)
                 except ToAPIsError as exc:
                     self._error(502, str(exc))
@@ -498,8 +550,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return
                 if record["state"] != "delivery_error":
                     raise ValueError("只有生成完成但下载失败的任务可以重试下载")
-                with toapis_client() as client:
-                    result = client.get_generation(client_request_id)
+                result = read_toapis_generation(record)
                 fields = generation_fields(result)
                 if fields["state"] != "completed":
                     record = DATA.save_toapis_generation(
@@ -528,7 +579,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 client_request_id = str(value.get("client_request_id") or "").strip()
                 if not re.fullmatch(r"toapis-[A-Za-z0-9-]{10,96}", client_request_id):
                     raise ValueError("生成任务编号无效，请重新提交")
-                record = start_toapis_generation(media_type, model, params, client_request_id)
+                record = start_toapis_generation(
+                    media_type, model, params, client_request_id,
+                    transport="rest" if media_type == "image" else "mcp",
+                )
                 self._json(202, _copy_toapis_generation_for_response(record))
             elif path == "/api/note-images/generate":
                 value = self._read_json()
@@ -551,6 +605,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 record = start_toapis_generation(
                     "image", model, None, client_request_id,
                     params_factory=lambda docs: note_image_params(prompt, aspect_ratio, docs),
+                    transport="rest",
                 )
                 self._json(202, _copy_toapis_generation_for_response(record))
             elif path == "/api/generator/test":

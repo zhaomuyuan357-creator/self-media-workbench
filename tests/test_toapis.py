@@ -80,6 +80,36 @@ class FakeMCPTransport:
         )
 
 
+class FakeCatalogClient:
+    def __init__(self, listed, exact=None, lookup_error=None):
+        self.listed = listed
+        self.exact = {"models": []} if exact is None else exact
+        self.lookup_error = lookup_error
+        self.lookups = []
+        self.generated = []
+        self.docs_read = []
+
+    def list_models_schema(self):
+        return {"properties": ["type", "model"]}
+
+    def list_models(self, media_type, model=None):
+        self.lookups.append((media_type, model))
+        if model is not None and self.lookup_error:
+            raise self.lookup_error
+        return self.listed if model is None else self.exact
+
+    def get_model_docs(self, model):
+        self.docs_read.append(model)
+        return "| Parameter | Required |\n|---|---|\n| prompt | yes |"
+
+    def generate(self, media_type, model, params, request_id):
+        self.generated.append((media_type, model, params, request_id))
+        return {"state": "running", "task_id": "task-catalog", "poll_after_seconds": 2}
+
+    def close(self):
+        pass
+
+
 class ToAPIsTests(unittest.TestCase):
     def test_mcp_tools_use_bearer_auth_locale_and_parse_tool_text(self):
         transport = FakeMCPTransport()
@@ -129,6 +159,21 @@ class ToAPIsTests(unittest.TestCase):
             ("list_models", {"type": "video_generation"}),
         ])
         self.assertEqual(client.list_models_type_options(), ["image-generation", "video_generation"])
+
+    def test_exact_model_lookup_passes_only_schema_supported_filter(self):
+        client = object.__new__(ToAPIsMCPClient)
+        client.api_key = "test-only-key"
+        properties = {"type": {"type": "string"}, "model": {"type": "string"}}
+        client._tool_map = {"list_models": {"inputSchema": {
+            "type": "object", "required": ["type"], "properties": properties,
+        }}}
+        with patch.object(client, "_call", return_value={"models": []}) as call:
+            client.list_models("image", model="gpt-image-2")
+        call.assert_called_once_with("list_models", {"type": "image", "model": "gpt-image-2"})
+        properties.pop("model")
+        with patch.object(client, "_call", return_value={"models": []}) as call:
+            client.list_models("image", model="gpt-image-2")
+        call.assert_called_once_with("list_models", {"type": "image"})
 
     def test_model_types_use_description_literals_without_probing(self):
         client = object.__new__(ToAPIsMCPClient)
@@ -212,6 +257,41 @@ class ToAPIsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "没有 prompt 字段"):
             note_image_params("A cover", "2:3", "| Parameter | Required |\n|---|---|\n| seed | no |")
 
+    def test_note_image_size_prefers_documented_ratio_over_pixel_reference_table(self):
+        docs = (
+            "# GPT-Image-2 图像生成\n\n## Body\n\n"
+            "**prompt (string, required)**\n\n图像生成的文本描述\n\n"
+            "**size (string)**\n\nDefault: \"1:1\"\n\n输出图像比例\n\n"
+            "目前支持以下全部比例：\n\n`1:1`、`3:2`、`2:3`、`4:3`\n\n"
+            "**resolution (string)**\n\nDefault: \"1k\"\n\n支持值：`1k`、`2k`、`4k`\n\n"
+            "### 尺寸对照表\n\n| size | 1k | 2k |\n|---|---|---|\n"
+            "| `1:1` | `1024x1024` | `2048x2048` |\n"
+            "| `2:3` | `1024x1536` | `1360x2048` |\n\n"
+            "**n (integer)**\n\nDefault: 1\n"
+        )
+        self.assertIn("resolution", documented_parameter_names(docs))
+        self.assertEqual(note_image_params("AI cover", "2:3", docs), {
+            "prompt": "AI cover", "size": "2:3",
+        })
+
+    def test_note_image_size_keeps_explicit_pixel_values_and_ignores_other_fields(self):
+        docs = (
+            "**prompt (string, required)**\nDescription\n\n"
+            "**size (string)**\nAllowed sizes: `1024x1024`, `1024x1536`, `1536x1024`.\n\n"
+            "**resolution (string)**\nThe display can use aspect ratios 1:1, 2:3 or 3:2.\n"
+        )
+        self.assertEqual(note_image_params("AI cover", "2:3", docs), {
+            "prompt": "AI cover", "size": "1024x1536",
+        })
+        docs = docs.replace("Allowed sizes: `1024x1024`, `1024x1536`, `1536x1024`.", "Optional image size.")
+        docs += "\nPixel reference: 1024x1536.\n"
+        self.assertEqual(note_image_params("AI cover", "2:3", docs), {"prompt": "AI cover"})
+
+        table_docs = "| Parameter | Values |\n|---|---|\n| prompt | text |\n| size | 1024x1024, 1024x1536 |"
+        self.assertEqual(note_image_params("AI cover", "2:3", table_docs), {
+            "prompt": "AI cover", "size": "1024x1536",
+        })
+
     def test_note_image_generation_uses_selected_toapis_model_and_documented_params(self):
         import app as workbench_app
         from workbench.store import Repository
@@ -265,6 +345,74 @@ class ToAPIsTests(unittest.TestCase):
         ))
         self.assertEqual(record["state"], "running")
         self.assertEqual(record["task_id"], "task-image")
+
+    def test_empty_catalog_allows_one_documented_generation_and_preserves_idempotency(self):
+        import app as workbench_app
+        from workbench.store import Repository
+
+        client = FakeCatalogClient({"models": [], "has_more": False})
+        with tempfile.TemporaryDirectory(prefix="toapis-empty-catalog-") as temp:
+            repository = Repository(Path(temp) / "data")
+            with patch.object(workbench_app, "DATA", repository), \
+                    patch.object(workbench_app, "toapis_client", return_value=client):
+                args = ("image", "gpt-image-2", {"prompt": "A cover"}, "toapis-empty-catalog-123456")
+                first = workbench_app.start_toapis_generation(*args)
+                repeated = workbench_app.start_toapis_generation(*args)
+        self.assertEqual(first["state"], "running")
+        self.assertEqual(repeated["task_id"], first["task_id"])
+        self.assertEqual(client.lookups, [("image", None), ("image", "gpt-image-2")])
+        self.assertEqual(client.docs_read, ["gpt-image-2"])
+        self.assertEqual(len(client.generated), 1)
+        self.assertEqual(client.generated[0][1:3], ("gpt-image-2", {"prompt": "A cover"}))
+
+    def test_nonempty_catalog_missing_model_is_rejected_before_generation(self):
+        import app as workbench_app
+        from workbench.store import Repository
+
+        client = FakeCatalogClient({"models": [{"id": "different-model"}]})
+        with tempfile.TemporaryDirectory(prefix="toapis-missing-model-") as temp:
+            repository = Repository(Path(temp) / "data")
+            with patch.object(workbench_app, "DATA", repository), \
+                    patch.object(workbench_app, "toapis_client", return_value=client):
+                with self.assertRaisesRegex(ValueError, "没有该模型"):
+                    workbench_app.start_toapis_generation(
+                        "image", "gpt-image-2", {"prompt": "A cover"}, "toapis-missing-model-123456",
+                    )
+                self.assertEqual(repository.get_toapis_generation("toapis-missing-model-123456")["state"], "failed")
+        self.assertEqual(client.generated, [])
+        self.assertEqual(client.docs_read, [])
+
+    def test_exact_model_lookup_errors_are_not_treated_as_empty_catalogs(self):
+        import app as workbench_app
+        from workbench.store import Repository
+
+        client = FakeCatalogClient({"models": []}, lookup_error=ToAPIsError("catalog lookup denied"))
+        with tempfile.TemporaryDirectory(prefix="toapis-catalog-error-") as temp:
+            repository = Repository(Path(temp) / "data")
+            with patch.object(workbench_app, "DATA", repository), \
+                    patch.object(workbench_app, "toapis_client", return_value=client):
+                with self.assertRaisesRegex(ToAPIsError, "catalog lookup denied"):
+                    workbench_app.start_toapis_generation(
+                        "image", "gpt-image-2", {"prompt": "A cover"}, "toapis-catalog-error-123456",
+                    )
+        self.assertEqual(client.generated, [])
+        self.assertEqual(client.docs_read, [])
+
+    def test_empty_catalog_still_validates_documented_parameters_before_generation(self):
+        import app as workbench_app
+        from workbench.store import Repository
+
+        client = FakeCatalogClient({"models": []})
+        with tempfile.TemporaryDirectory(prefix="toapis-catalog-params-") as temp:
+            repository = Repository(Path(temp) / "data")
+            with patch.object(workbench_app, "DATA", repository), \
+                    patch.object(workbench_app, "toapis_client", return_value=client):
+                with self.assertRaisesRegex(ValueError, "没有找到"):
+                    workbench_app.start_toapis_generation(
+                        "image", "gpt-image-2", {"unsupported": True}, "toapis-catalog-params-123456",
+                    )
+        self.assertEqual(client.docs_read, ["gpt-image-2"])
+        self.assertEqual(client.generated, [])
 
     def test_generation_states_and_private_result_hosts_are_checked(self):
         self.assertEqual(generation_fields({"status": "succeeded", "output": [{"url": "https://cdn.example/image.png"}]})["state"], "completed")

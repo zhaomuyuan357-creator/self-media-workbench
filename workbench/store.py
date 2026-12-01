@@ -21,6 +21,12 @@ def json_text(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _validate_toapis_transport(transport):
+    if transport not in ("mcp", "rest"):
+        raise ValueError("ToAPIs 任务传输方式只能是 mcp 或 rest")
+    return transport
+
+
 class DuplicatePublishError(Exception):
     def __init__(self, job_id):
         super().__init__("相同内容已有发布任务")
@@ -127,6 +133,7 @@ class Repository:
                     client_request_id TEXT PRIMARY KEY,
                     media_type TEXT NOT NULL,
                     model TEXT NOT NULL,
+                    transport TEXT NOT NULL DEFAULT 'mcp' CHECK(transport IN ('mcp', 'rest')),
                     state TEXT NOT NULL,
                     task_id TEXT NOT NULL DEFAULT '',
                     poll_after_seconds INTEGER NOT NULL DEFAULT 5,
@@ -149,6 +156,9 @@ class Repository:
             asset_columns = {row["name"] for row in db.execute("PRAGMA table_info(assets)")}
             if "media_type" not in asset_columns:
                 db.execute("ALTER TABLE assets ADD COLUMN media_type TEXT NOT NULL DEFAULT 'video'")
+            generation_columns = {row["name"] for row in db.execute("PRAGMA table_info(toapis_generations)")}
+            if "transport" not in generation_columns:
+                db.execute("ALTER TABLE toapis_generations ADD COLUMN transport TEXT NOT NULL DEFAULT 'mcp' CHECK(transport IN ('mcp', 'rest'))")
             existing = db.execute("SELECT id FROM accounts LIMIT 1").fetchone()
             if not existing:
                 stamp = now_iso()
@@ -404,26 +414,29 @@ class Repository:
         return self.get_asset(asset_id)
 
     def save_toapis_generation(self, client_request_id, media_type, model, state,
-                               task_id="", poll_after_seconds=5, asset_id="", error_text=""):
+                               task_id="", poll_after_seconds=5, asset_id="", error_text="", transport="mcp"):
+        """Save status; transport selects new tasks only and is immutable on updates."""
+        transport = _validate_toapis_transport(transport)
         stamp = now_iso()
         with self._connect() as db:
             db.execute(
-                "INSERT INTO toapis_generations(client_request_id,media_type,model,state,task_id,poll_after_seconds,asset_id,error_text,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(client_request_id) DO UPDATE SET "
+                "INSERT INTO toapis_generations(client_request_id,media_type,model,state,task_id,poll_after_seconds,asset_id,error_text,created_at,updated_at,transport) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(client_request_id) DO UPDATE SET "
                 "state=excluded.state,task_id=excluded.task_id,poll_after_seconds=excluded.poll_after_seconds,"
                 "asset_id=excluded.asset_id,error_text=excluded.error_text,updated_at=excluded.updated_at",
                 (client_request_id, media_type, model, state, task_id,
-                 max(1, min(int(poll_after_seconds or 5), 60)), asset_id, error_text[:500], stamp, stamp),
+                 max(1, min(int(poll_after_seconds or 5), 60)), asset_id, error_text[:500], stamp, stamp, transport),
             )
         return self.get_toapis_generation(client_request_id)
 
-    def create_toapis_generation(self, client_request_id, media_type, model, state="starting"):
+    def create_toapis_generation(self, client_request_id, media_type, model, state="starting", transport="mcp"):
+        transport = _validate_toapis_transport(transport)
         stamp = now_iso()
         with self._connect() as db:
             cursor = db.execute(
-                "INSERT OR IGNORE INTO toapis_generations(client_request_id,media_type,model,state,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?)",
-                (client_request_id, media_type, model, state, stamp, stamp),
+                "INSERT OR IGNORE INTO toapis_generations(client_request_id,media_type,model,state,created_at,updated_at,transport) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (client_request_id, media_type, model, state, stamp, stamp, transport),
             )
         return cursor.rowcount == 1, self.get_toapis_generation(client_request_id)
 
