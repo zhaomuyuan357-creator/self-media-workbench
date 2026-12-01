@@ -110,6 +110,62 @@ class ToAPIsTests(unittest.TestCase):
         self.assertEqual(model_args, [{"type": "image"}, {"type": "video"}])
         self.assertEqual(transport.calls[-1]["request"]["method"], "DELETE")
 
+    def test_model_types_follow_nested_schema_alternatives(self):
+        client = object.__new__(ToAPIsMCPClient)
+        client.api_key = "test-only-key"
+        client._tool_map = {"list_models": {"inputSchema": {
+            "type": "object", "required": ["type"], "properties": {"type": {
+                "anyOf": [
+                    {"oneOf": [{"const": "image-generation"}, {"enum": ["video_generation"]}]},
+                    {"type": "null"},
+                ],
+            }},
+        }}}
+        with patch.object(client, "_call", return_value={"models": []}) as call:
+            client.list_models("image")
+            client.list_models("video")
+        self.assertEqual([item.args for item in call.call_args_list], [
+            ("list_models", {"type": "image-generation"}),
+            ("list_models", {"type": "video_generation"}),
+        ])
+        self.assertEqual(client.list_models_type_options(), ["image-generation", "video_generation"])
+
+    def test_model_types_use_description_literals_without_probing(self):
+        client = object.__new__(ToAPIsMCPClient)
+        client.api_key = "test-only-key"
+        type_schema = {"type": "string", "description": "Allowed values: `image-generation` or `video_generation`."}
+        client._tool_map = {"list_models": {"inputSchema": {
+            "type": "object", "required": ["type"], "properties": {"type": type_schema},
+        }}}
+        with patch.object(client, "_call", return_value={"models": []}) as call:
+            client.list_models("image")
+            client.list_models("video")
+        self.assertEqual([item.args for item in call.call_args_list], [
+            ("list_models", {"type": "image-generation"}),
+            ("list_models", {"type": "video_generation"}),
+        ])
+        # An unrelated or partial word is not evidence for changing the value.
+        type_schema["description"] = "Media type; image-generation-custom is not a supported literal."
+        with patch.object(client, "_call", return_value={"models": []}) as call:
+            client.list_models("image")
+        call.assert_called_once_with("list_models", {"type": "image"})
+
+    def test_model_schema_diagnostics_preserve_definition_and_redact_credentials(self):
+        client = object.__new__(ToAPIsMCPClient)
+        client.api_key = "test-only-key"
+        schema = {"type": "object", "required": ["type"], "properties": {"type": {
+            "type": "string", "description": "Allowed values: image-generation, video-generation. test-only-key",
+            "oneOf": [{"const": "image-generation"}, {"const": "video-generation"}],
+        }, "limit": {"type": "integer", "default": 20}}}
+        client._tool_map = {"list_models": {"description": "Current key models: test-only-key", "inputSchema": schema}}
+        diagnostic = client.list_models_schema()
+        self.assertEqual(diagnostic["type_enum"], ["image-generation", "video-generation"])
+        self.assertIn("image-generation", diagnostic["type_description"])
+        self.assertEqual(diagnostic["input_schema"]["properties"]["limit"], {"type": "integer", "default": 20})
+        self.assertIn("[已隐藏]", diagnostic["tool_description"])
+        self.assertNotIn(client.api_key, json.dumps(diagnostic))
+        self.assertIn(client.api_key, schema["properties"]["type"]["description"])
+
     def test_mcp_sse_response_and_documented_parameter_allowlist(self):
         result = _parse_response(
             b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n",

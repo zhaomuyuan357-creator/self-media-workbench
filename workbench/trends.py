@@ -1,6 +1,8 @@
 """Read-only trend discovery adapters for Agent-Reach and AIHOT."""
 
 import concurrent.futures
+import gzip
+import io
 import json
 import re
 import shutil
@@ -8,6 +10,7 @@ import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -161,7 +164,11 @@ def _aihot_markdown(path, query=""):
         url += "?" + urllib.parse.urlencode({"q": query[:100]})
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "aihot-skill/2.0.0 (+https://aihot.news/aihot-skill/)", "Accept": "text/markdown"},
+        headers={
+            "User-Agent": "aihot-skill/2.0.0 (+https://aihot.news/aihot-skill/)",
+            "Accept": "text/markdown",
+            "Accept-Encoding": "gzip",
+        },
         method="GET",
     )
     opener = urllib.request.build_opener(_NoRedirectHandler)
@@ -170,12 +177,23 @@ def _aihot_markdown(path, query=""):
             if response.geturl().split("/", 3)[2].lower() != "aihot.news":
                 raise TrendSourceError("AIHOT 返回了非预期地址")
             payload = response.read(1024 * 1024 + 1)
+            encoding = response.headers.get("Content-Encoding", "").strip().lower()
     except urllib.error.HTTPError as exc:
         raise TrendSourceError("AIHOT 暂时无法读取（HTTP {}）".format(exc.code))
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise TrendSourceError("AIHOT 暂时无法连接：{}".format(exc))
     if len(payload) > 1024 * 1024:
         raise TrendSourceError("AIHOT 返回内容过大")
+    if encoding == "gzip":
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(payload)) as compressed:
+                payload = compressed.read(1024 * 1024 + 1)
+        except (OSError, EOFError, zlib.error):
+            raise TrendSourceError("AIHOT 返回的压缩内容无法读取")
+        if len(payload) > 1024 * 1024:
+            raise TrendSourceError("AIHOT 返回内容过大")
+    elif encoding not in {"", "identity"}:
+        raise TrendSourceError("AIHOT 返回了不支持的压缩格式")
     return payload.decode("utf-8", "replace")
 
 

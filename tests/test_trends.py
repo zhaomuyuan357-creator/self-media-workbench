@@ -1,12 +1,37 @@
+import gzip
+import io
 import json
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from workbench import trends
 
 
 class TrendTests(unittest.TestCase):
+    def test_aihot_requests_gzip_and_decodes_compressed_markdown(self):
+        markdown = "# AIHOT 精选\n\n中文热点正文。"
+        response = io.BytesIO(gzip.compress(markdown.encode("utf-8")))
+        response.headers = {"Content-Encoding": "gzip"}
+        response.geturl = lambda: "https://aihot.news/api/v1/agent/latest"
+        opener = Mock()
+        opener.open.return_value = response
+        with patch.object(trends.urllib.request, "build_opener", return_value=opener):
+            result = trends._aihot_markdown("latest")
+        self.assertEqual(result, markdown)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.get_header("Accept-encoding"), "gzip")
+
+    def test_aihot_limits_decompressed_response_size(self):
+        response = io.BytesIO(gzip.compress(b"x" * (1024 * 1024 + 1)))
+        response.headers = {"Content-Encoding": "gzip"}
+        response.geturl = lambda: "https://aihot.news/api/v1/agent/latest"
+        opener = Mock()
+        opener.open.return_value = response
+        with patch.object(trends.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(trends.TrendSourceError, "返回内容过大"):
+                trends._aihot_markdown("latest")
+
     def test_aihot_markdown_is_normalized_from_untrusted_section(self):
         markdown = """# 今日热点
 

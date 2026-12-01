@@ -4,11 +4,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from workbench.store import Repository
 
@@ -242,6 +244,71 @@ class WorkflowHTTPTests(unittest.TestCase):
         self.assertFalse(switched["key_in_memory"])
         self.assertEqual(switched["provider"], "custom")
         self.assertEqual(switched["protocol"], "chat_completions")
+
+    def test_generator_test_uses_selected_profile_without_fallback(self):
+        calls = []
+        upstream_state = {"rate_limited": False}
+
+        class UpstreamHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append(payload["model"])
+                if upstream_state["rate_limited"]:
+                    status = 429
+                    result = {"error": {"message": "test rate limit"}}
+                else:
+                    status = 200
+                    result = {"choices": [{"message": {"content": json.dumps({
+                        "title": "连接测试", "body": "所选模型已连接。", "tags": ["测试"],
+                    })}}]}
+                body = json.dumps(result).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base_url = "http://127.0.0.1:{}/v1".format(upstream.server_port)
+            profiles = [
+                {"id": profile_id, "name": profile_id, "provider": "custom", "base_url": base_url,
+                 "protocol": "chat_completions", "model": profile_id + "-model"}
+                for profile_id in ("primary", "selected")
+            ]
+            for profile in profiles:
+                status, _ = self.request("/api/generator/settings", {
+                    "profiles": profiles, "auto_fallback": True,
+                    "api_key_profile_id": profile["id"], "api_key": "test-only-generator-key",
+                })
+                self.assertEqual(status, 200)
+
+            status, result = self.request("/api/generator/test", {"profile_id": "selected"})
+            self.assertEqual(status, 200, result)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["model"], "selected-model")
+            self.assertEqual(calls, ["selected-model"])
+
+            upstream_state["rate_limited"] = True
+            status, result = self.request("/api/generator/test", {"profile_id": "selected"})
+            self.assertEqual(status, 502)
+            self.assertIn("429", result["error"])
+            self.assertEqual(calls, ["selected-model", "selected-model"])
+
+            # With no explicit selection, the test still must not use backups.
+            status, result = self.request("/api/generator/test", {})
+            self.assertEqual(status, 502)
+            self.assertIn("429", result["error"])
+            self.assertEqual(calls, ["selected-model", "selected-model", "primary-model"])
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=3)
 
     def test_multiple_generator_profiles_keep_keys_out_of_storage_and_responses(self):
         profiles = [

@@ -236,6 +236,49 @@ class ToAPIsMCPClient:
             return {required[0]: model}
         raise ToAPIsError("ToAPIs 工具定义缺少模型参数")
 
+    @staticmethod
+    def _type_schema_values(schema):
+        """Read explicit alternatives without treating unrelated fields as enums."""
+        values = []
+        if not isinstance(schema, dict):
+            return values
+        for value in schema.get("enum", []):
+            if isinstance(value, str) and value not in values:
+                values.append(value)
+        if isinstance(schema.get("const"), str):
+            values.append(schema["const"])
+        for keyword in ("anyOf", "oneOf", "allOf"):
+            alternatives = schema.get(keyword, [])
+            if not isinstance(alternatives, list):
+                continue
+            for alternative in alternatives:
+                for value in ToAPIsMCPClient._type_schema_values(alternative):
+                    if value not in values:
+                        values.append(value)
+        return values
+
+    @staticmethod
+    def _type_schema_descriptions(schema):
+        if not isinstance(schema, dict):
+            return []
+        descriptions = [schema["description"]] if isinstance(schema.get("description"), str) else []
+        for keyword in ("anyOf", "oneOf", "allOf"):
+            alternatives = schema.get(keyword, [])
+            if isinstance(alternatives, list):
+                for alternative in alternatives:
+                    descriptions.extend(ToAPIsMCPClient._type_schema_descriptions(alternative))
+        return descriptions
+
+    def _diagnostic_schema(self, value):
+        """Return a copy and redact credentials if an upstream schema echoes one."""
+        if isinstance(value, dict):
+            return {self._diagnostic_schema(key): self._diagnostic_schema(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._diagnostic_schema(item) for item in value]
+        if isinstance(value, str) and self.api_key:
+            return value.replace(self.api_key, "[已隐藏]")
+        return value
+
     def list_models(self, media_type):
         if media_type not in {"image", "video"}:
             raise ValueError("读取模型时必须选择图片或视频类型")
@@ -248,7 +291,7 @@ class ToAPIsMCPClient:
         arguments = {}
         if "type" in properties or "type" in required:
             type_schema = properties.get("type", {})
-            enum_values = type_schema.get("enum", []) if isinstance(type_schema, dict) else []
+            enum_values = self._type_schema_values(type_schema)
             if enum_values:
                 wanted = "image" if media_type == "image" else "video"
                 normalized = {str(item).lower().replace("-", "_").replace(" ", "_"): item for item in enum_values}
@@ -266,7 +309,15 @@ class ToAPIsMCPClient:
                     )
                 arguments["type"] = match
             else:
-                arguments["type"] = media_type
+                # Some MCP servers describe their literals instead of emitting
+                # JSON Schema enums. Use only a literal named by this field;
+                # never probe candidate values with additional requests.
+                description = "\n".join(self._type_schema_descriptions(type_schema))
+                literal = re.search(
+                    r"(?<![A-Za-z0-9_-])(" + media_type + r"[-_]generations?)(?![A-Za-z0-9_-])",
+                    description, re.IGNORECASE,
+                )
+                arguments["type"] = literal.group(1) if literal else media_type
         return self._call("list_models", arguments)
 
     def list_models_type_options(self):
@@ -274,7 +325,7 @@ class ToAPIsMCPClient:
         schema = tool.get("inputSchema", {})
         properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
         type_schema = properties.get("type", {}) if isinstance(properties, dict) else {}
-        enum_values = type_schema.get("enum", []) if isinstance(type_schema, dict) else []
+        enum_values = self._type_schema_values(type_schema)
         return [str(item)[:80] for item in enum_values[:12]]
 
     def list_models_schema(self):
@@ -284,8 +335,11 @@ class ToAPIsMCPClient:
         type_schema = properties.get("type", {}) if isinstance(properties, dict) else {}
         return {
             "required": [str(item)[:80] for item in schema.get("required", [])[:20]] if isinstance(schema, dict) else [],
-            "type_enum": [str(item)[:80] for item in type_schema.get("enum", [])[:12]] if isinstance(type_schema, dict) else [],
+            "type_enum": [str(item)[:80] for item in self._type_schema_values(type_schema)[:12]],
             "properties": sorted(str(item)[:80] for item in properties)[:40] if isinstance(properties, dict) else [],
+            "type_description": self._diagnostic_schema("\n".join(self._type_schema_descriptions(type_schema))),
+            "tool_description": self._diagnostic_schema(str(tool.get("description") or "")),
+            "input_schema": self._diagnostic_schema(schema),
         }
 
     def get_balance(self):

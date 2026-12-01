@@ -9,11 +9,8 @@ const bindings = [
   ["input", "#generatorProfileName", "syncGeneratorProfileForm"], ["input", "#generatorModel", "syncGeneratorProfileForm"],
   ["change", "#generatorProtocol", "syncGeneratorProfileForm"], ["change", "#generatorAutoFallback", "generatorAutoFallback"],
   ["click", "#testGeneratorButton", "testGenerator"], ["click", "#saveToapisSettingsButton", "saveToapisSettings"],
-  ["click", "#checkToapisButton", "checkToapis"], ["click", "#toapisLoadModelsButton", "loadToapisModels"],
-  ["click", "#toapisLoadDocsButton", "loadToapisDocs"], ["click", "#toapisGenerateButton", "submitToapisGeneration"],
-  ["click", "#toapisRetryDownloadButton", "retryToapisDownload"], ["change", "#toapisImageModel", "toapisImageModelChanged"],
+  ["click", "#checkToapisButton", "checkToapis"], ["change", "#toapisImageModel", "toapisImageModelChanged"],
   ["click", "#loadToapisImageModelsButton", "loadToapisImageModels"], ["click", "#saveToapisImageModelButton", "saveToapisImageModel"],
-  ["click", "#retryNoteImageDownloadButton", "retryToapisDownload"],
 ];
 
 export function mount(container, { controller }) {

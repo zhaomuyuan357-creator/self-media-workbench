@@ -559,7 +559,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     "idea": "测试模型连接",
                     "brief": "请只返回简短的标题、正文和话题，不要使用事实数据。",
                     "sources": [],
-                }, preferred_profile_id=value.get("profile_id"), allow_fallback=False)
+                    "preferred_profile_id": value.get("profile_id"),
+                    "allow_fallback": False,
+                })
                 self._json(200, {
                     "ok": True,
                     "message": "模型生成测试成功",

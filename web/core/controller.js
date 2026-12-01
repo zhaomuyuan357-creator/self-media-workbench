@@ -1259,6 +1259,11 @@ export function bindPage(container, page) {
     on(container.querySelector("#generateImageButton"), "click", generateNoteImage);
     on(container.querySelector("#imagePrompt"), "focus", viewController.imagePromptFocus);
     on(container.querySelector("#publishButton"), "click", viewController.openPublishDialog);
+    on(container.querySelector("#retryNoteImageDownloadButton"), "click", viewController.retryToapisDownload);
+    on(container.querySelector("#toapisLoadModelsButton"), "click", viewController.loadToapisModels);
+    on(container.querySelector("#toapisLoadDocsButton"), "click", viewController.loadToapisDocs);
+    on(container.querySelector("#toapisGenerateButton"), "click", viewController.submitToapisGeneration);
+    on(container.querySelector("#toapisRetryDownloadButton"), "click", viewController.retryToapisDownload);
   } else if (page === "monitor") on(container.querySelector("#refreshMonitorButton"), "click", viewController.refreshMonitor);
   else if (page === "settings") {
     const bindings = [
@@ -1270,11 +1275,8 @@ export function bindPage(container, page) {
       ["input", "#generatorProfileName", viewController.syncGeneratorProfileForm], ["input", "#generatorModel", viewController.syncGeneratorProfileForm],
       ["change", "#generatorProtocol", viewController.syncGeneratorProfileForm], ["change", "#generatorAutoFallback", viewController.generatorAutoFallback],
       ["click", "#testGeneratorButton", viewController.testGenerator], ["click", "#saveToapisSettingsButton", viewController.saveToapisSettings],
-      ["click", "#checkToapisButton", viewController.checkToapis], ["click", "#toapisLoadModelsButton", viewController.loadToapisModels],
-      ["click", "#toapisLoadDocsButton", viewController.loadToapisDocs], ["click", "#toapisGenerateButton", viewController.submitToapisGeneration],
-      ["click", "#toapisRetryDownloadButton", viewController.retryToapisDownload], ["change", "#toapisImageModel", viewController.toapisImageModelChanged],
+      ["click", "#checkToapisButton", viewController.checkToapis], ["change", "#toapisImageModel", viewController.toapisImageModelChanged],
       ["click", "#loadToapisImageModelsButton", viewController.loadToapisImageModels], ["click", "#saveToapisImageModelButton", viewController.saveToapisImageModel],
-      ["click", "#retryNoteImageDownloadButton", viewController.retryToapisDownload],
     ];
     for (const [event, selector, handler] of bindings) on(container.querySelector(selector), event, handler);
   }
